@@ -16,6 +16,7 @@
 # under the License.
 
 from collections.abc import Callable
+from datetime import date
 from textwrap import dedent
 from typing import Any
 
@@ -1459,6 +1460,69 @@ def test_union_keeps_defaults_of_new_columns(
         assert field.optional
         assert field.initial_default == initial_default
         assert field.write_default == write_default
+
+
+def test_union_updates_write_default_of_existing_columns(table_v3: Table) -> None:
+    cases: list[tuple[PrimitiveType, PrimitiveType, Any, Any, Any, Any]] = [
+        # (current_type, new_type, current_initial, current_write, new_initial, new_write)
+        (IntegerType(), IntegerType(), None, None, 34, 35),
+        (IntegerType(), IntegerType(), 10, 20, 99, 35),
+        (IntegerType(), LongType(), 10, 20, 99, 2**40),
+        (DateType(), DateType(), date(2020, 1, 1), date(2020, 1, 2), date(2021, 1, 1), date(2021, 1, 2)),
+        (TimestampNanoType(), TimestampNanoType(), 1, 2, 10, 3),
+    ]
+    for current_type, new_type, curr_init, curr_write, new_init, new_write in cases:
+        current_schema = Schema(
+            NestedField(
+                1,
+                "address",
+                StructType(
+                    NestedField(2, "col", current_type, required=True, initial_default=curr_init, write_default=curr_write)
+                ),
+                required=False,
+            ),
+            NestedField(3, "col", current_type, required=True, initial_default=curr_init, write_default=curr_write),
+        )
+        new_schema = Schema(
+            NestedField(
+                1,
+                "address",
+                StructType(NestedField(2, "col", new_type, required=True, initial_default=new_init, write_default=new_write)),
+                required=False,
+            ),
+            NestedField(3, "col", new_type, required=True, initial_default=new_init, write_default=new_write),
+        )
+
+        applied = UpdateSchema(transaction=Transaction(table_v3), schema=current_schema).union_by_name(new_schema)._apply()
+
+        for name in ("col", "address.col"):
+            field = applied.find_field(name)
+            assert field.field_type == new_type
+            assert field.initial_default == curr_init
+            assert field.write_default == new_write
+
+
+def test_union_preserves_existing_write_default_when_new_is_none(table_v3: Table) -> None:
+    current_schema = Schema(
+        NestedField(1, "col", IntegerType(), required=True, initial_default=10, write_default=20),
+        NestedField(
+            2,
+            "address",
+            StructType(NestedField(3, "col", IntegerType(), required=False, initial_default=10, write_default=20)),
+            required=False,
+        ),
+    )
+    new_schema = Schema(
+        NestedField(1, "col", IntegerType(), required=True),
+        NestedField(2, "address", StructType(NestedField(3, "col", IntegerType(), required=False)), required=False),
+    )
+
+    applied = UpdateSchema(transaction=Transaction(table_v3), schema=current_schema).union_by_name(new_schema)._apply()
+
+    for name in ("col", "address.col"):
+        field = applied.find_field(name)
+        assert field.initial_default == 10
+        assert field.write_default == 20
 
 
 def test_add_nested_lists(primitive_fields: NestedField, table_v2: Table) -> None:
